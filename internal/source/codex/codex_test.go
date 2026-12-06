@@ -784,7 +784,7 @@ func TestParseSessionFile_NonMessageResponseItem(t *testing.T) {
 	path := filepath.Join(dir, "non_message.jsonl")
 	// response_item with type != "message"
 	content := `{"timestamp":"2026-02-09T10:01:11.966Z","type":"session_meta","payload":{"cwd":"/tmp"}}` + "\n" +
-		`{"timestamp":"2026-02-09T10:01:12.000Z","type":"response_item","payload":{"type":"function_call","role":"developer","content":[]}}` + "\n" +
+		`{"timestamp":"2026-02-09T10:01:12.000Z","type":"response_item","payload":{"type":"reasoning","summary":[]}}` + "\n" +
 		`{"timestamp":"2026-02-09T10:01:13.000Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"good"}]}}` + "\n"
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
@@ -867,7 +867,8 @@ func TestMapResponseItemRole(t *testing.T) {
 		role string
 		want model.Role
 	}{
-		{"developer", model.RoleUser},
+		{"user", model.RoleUser},
+		{"developer", model.RoleSystem},
 		{"assistant", model.RoleAssistant},
 		{"system", ""},
 		{"unknown", ""},

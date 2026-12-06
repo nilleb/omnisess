@@ -188,7 +188,8 @@ func TestPeekFirstUserMessage_SkipsAndReturnsFirstUser(t *testing.T) {
 	path := filepath.Join(dir, "events.jsonl")
 	content := "\n" +
 		`not json` + "\n" +
-		`{"type":"tool.execution_start","timestamp":"2026-04-14T08:10:11.000Z","data":{"tool":"x"}}` + "\n" +
+		`{"type":"tool.execution_start","timestamp":"2026-04-14T08:10:11.000Z","data":"not an object"}` + "\n" +
+		`{"type":"tool.execution_complete","timestamp":"2026-04-14T08:10:11.000Z","data":"not an object"}` + "\n" +
 		`{"type":"user.message","timestamp":"2026-04-14T08:10:12.453Z","data":"not an object"}` + "\n" +
 		`{"type":"user.message","timestamp":"2026-04-14T08:10:12.500Z","data":{"content":"   "}}` + "\n" +
 		`{"type":"user.message","timestamp":"2026-04-14T08:10:13.000Z","data":{"content":"  hello there  "}}` + "\n"
@@ -298,6 +299,7 @@ func TestParseEvents_SkipsNoise(t *testing.T) {
 	content := "\n" +
 		`{not json` + "\n" +
 		`{"type":"tool.execution_start","timestamp":"2026-04-14T08:10:11.000Z","data":{"tool":"x"}}` + "\n" +
+		`{"type":"assistant.turn_start","timestamp":"2026-04-14T08:10:11.000Z","data":{}}` + "\n" +
 		`{"type":"user.message","timestamp":"2026-04-14T08:10:12.000Z","data":"not an object"}` + "\n" +
 		`{"type":"user.message","timestamp":"2026-04-14T08:10:13.000Z","data":{"content":"   "}}` + "\n" +
 		`{"type":"user.message","timestamp":"2026-04-14T08:10:14.000Z","data":{"content":"hello"}}` + "\n"
@@ -421,5 +423,45 @@ func TestParseCopilotTimestamp(t *testing.T) {
 			}
 			_ = time.Now() // keep import alive even if every layout shifts
 		})
+	}
+}
+
+func TestParseEvents_ToolCalls(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	content := `{"type":"user.message","timestamp":"2026-04-14T08:10:10.000Z","data":{"content":"check repo"}}` + "\n" +
+		`{"type":"tool.execution_start","timestamp":"2026-04-14T08:10:11.000Z","data":{"toolCallId":"t1","toolName":"view","arguments":{"path":"a"}}}` + "\n" +
+		`{"type":"tool.execution_complete","timestamp":"2026-04-14T08:10:12.000Z","data":{"toolCallId":"t1","success":true,"result":{"content":"file body"}}}` + "\n" +
+		`{"type":"assistant.message","timestamp":"2026-04-14T08:10:13.000Z","data":{"content":"looked"}}` + "\n" +
+		`{"type":"tool.execution_start","timestamp":"2026-04-14T08:10:14.000Z","data":{"toolCallId":"t2","toolName":"apply_patch","arguments":"*** Begin Patch"}}` + "\n" +
+		`{"type":"tool.execution_complete","timestamp":"2026-04-14T08:10:15.000Z","data":{"toolCallId":"t2","success":false,"error":{"message":"Permission denied"}}}` + "\n" +
+		`{"type":"tool.execution_start","timestamp":"2026-04-14T08:10:16.000Z","data":{"toolCallId":"t3","toolName":"mcp"}}` + "\n" +
+		`{"type":"tool.execution_complete","timestamp":"2026-04-14T08:10:17.000Z","data":{"toolCallId":"t3","success":true,"result":{"structured":1}}}` + "\n" +
+		`{"type":"tool.execution_start","timestamp":"2026-04-14T08:10:18.000Z","data":{"toolName":"noid"}}` + "\n" +
+		`{"type":"tool.execution_complete","timestamp":"2026-04-14T08:10:19.000Z","data":{"toolCallId":"unknown","success":true}}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := parseEvents(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 || msgs[1].Content != "looked" {
+		t.Fatalf("msgs = %+v, want user + merged assistant", msgs)
+	}
+	calls := msgs[1].ToolCalls
+	if len(calls) != 4 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].Name != "view" || calls[0].Input != `{"path":"a"}` || calls[0].Output != "file body" || calls[0].IsError {
+		t.Errorf("view = %+v", calls[0])
+	}
+	if calls[1].Input != "*** Begin Patch" || !calls[1].IsError || calls[1].Output != "Permission denied" {
+		t.Errorf("bash = %+v", calls[1])
+	}
+	if calls[2].Output != `{"structured":1}` {
+		t.Errorf("mcp = %+v", calls[2])
+	}
+	if calls[3].Name != "noid" || calls[3].Output != "" {
+		t.Errorf("noid = %+v", calls[3])
 	}
 }

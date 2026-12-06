@@ -18,8 +18,8 @@ import (
 //   - "user.message"            — a user turn
 //   - "assistant.message"       — an assistant turn (may stream as multiple
 //     consecutive lines that should be concatenated into a single message)
-//   - "tool.execution_start"    — skipped
-//   - "tool.execution_complete" — skipped
+//   - "tool.execution_start"    — a tool call (toolCallId, toolName, arguments)
+//   - "tool.execution_complete" — its result, joined on toolCallId
 type eventLine struct {
 	Type      string          `json:"type"`
 	Timestamp string          `json:"timestamp"` // ISO 8601
@@ -29,6 +29,23 @@ type eventLine struct {
 // eventData carries the textual content of user / assistant messages.
 type eventData struct {
 	Content string `json:"content"`
+}
+
+// toolStartData is the payload of a tool.execution_start event.
+type toolStartData struct {
+	ToolCallID string          `json:"toolCallId"`
+	ToolName   string          `json:"toolName"`
+	Arguments  json.RawMessage `json:"arguments"` // usually an object; a string for free-form tools (apply_patch)
+}
+
+// toolCompleteData is the payload of a tool.execution_complete event.
+type toolCompleteData struct {
+	ToolCallID string          `json:"toolCallId"`
+	Success    bool            `json:"success"`
+	Result     json.RawMessage `json:"result"` // {"content": "...", ...}
+	Error      struct {
+		Message string `json:"message"`
+	} `json:"error"`
 }
 
 // vscodeMetadata captures the fields we care about in vscode.metadata.json.
@@ -156,6 +173,7 @@ func parseEvents(eventsPath string) ([]model.Message, error) {
 	defer f.Close() //nolint:errcheck
 
 	var messages []model.Message
+	calls := map[string][2]int{} // toolCallId → (message index, tool-call index)
 
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 10*1024*1024)
@@ -166,6 +184,21 @@ func parseEvents(eventsPath string) ([]model.Message, error) {
 		}
 		var ev eventLine
 		if err := json.Unmarshal(line, &ev); err != nil {
+			continue
+		}
+
+		switch ev.Type {
+		case "tool.execution_start":
+			var d toolStartData
+			if err := json.Unmarshal(ev.Data, &d); err == nil && d.ToolName != "" {
+				messages = startToolCall(messages, calls, d, parseCopilotTimestamp(ev.Timestamp))
+			}
+			continue
+		case "tool.execution_complete":
+			var d toolCompleteData
+			if err := json.Unmarshal(ev.Data, &d); err == nil {
+				completeToolCall(messages, calls, d)
+			}
 			continue
 		}
 
@@ -208,6 +241,53 @@ func parseEvents(eventsPath string) ([]model.Message, error) {
 	}
 
 	return messages, nil
+}
+
+// startToolCall attaches a tool call to the trailing assistant message,
+// starting an empty one when no assistant text precedes it. Subsequent
+// assistant.message events merge into that message as usual.
+func startToolCall(messages []model.Message, calls map[string][2]int, d toolStartData, ts time.Time) []model.Message {
+	if len(messages) == 0 || messages[len(messages)-1].Role != model.RoleAssistant {
+		messages = append(messages, model.Message{Role: model.RoleAssistant, Timestamp: ts})
+	}
+	last := &messages[len(messages)-1]
+	last.ToolCalls = append(last.ToolCalls, model.ToolCall{ID: d.ToolCallID, Name: d.ToolName, Input: rawText(d.Arguments)})
+	if d.ToolCallID != "" {
+		calls[d.ToolCallID] = [2]int{len(messages) - 1, len(last.ToolCalls) - 1}
+	}
+	return messages
+}
+
+// rawText returns a JSON value as text: strings are unquoted, anything else
+// (objects, arrays, absent) is kept as raw JSON.
+func rawText(raw json.RawMessage) string {
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return string(raw)
+}
+
+// completeToolCall records the result (or error message) of a started call.
+func completeToolCall(messages []model.Message, calls map[string][2]int, d toolCompleteData) {
+	pos, ok := calls[d.ToolCallID]
+	if !ok {
+		return
+	}
+	tc := &messages[pos[0]].ToolCalls[pos[1]]
+	tc.IsError = !d.Success
+	if !d.Success {
+		tc.Output = d.Error.Message
+		return
+	}
+	var r struct {
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(d.Result, &r); err == nil && r.Content != "" {
+		tc.Output = r.Content
+		return
+	}
+	tc.Output = string(d.Result)
 }
 
 // mapEventRole maps an events.jsonl event type to a model.Role.
