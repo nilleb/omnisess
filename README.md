@@ -53,7 +53,7 @@ In Claude Code, run:
 
 ### Usage
 
-Once installed, ten slash commands are available:
+Once installed, eleven slash commands are available:
 
 | Command | Description | Example |
 |---|---|---|
