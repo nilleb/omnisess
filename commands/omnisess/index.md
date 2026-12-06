@@ -1,5 +1,5 @@
 ---
-description: Bulk-populate the transcript SQLite cache used by omnisess stats. Use --full to also capture tool arguments and result payloads (privacy-sensitive).
+description: Bulk-populate the transcript SQLite cache (all sources, full message text) used by omnisess stats and omnisess sql. Use --full to also capture tool arguments and result payloads (privacy-sensitive).
 argument-hint: "--all [--full] [--rebuild]"
 allowed-tools: Bash
 ---

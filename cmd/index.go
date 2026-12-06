@@ -22,10 +22,13 @@ var (
 var indexCmd = &cobra.Command{
 	Use:   "index",
 	Short: "Walk every session and ensure it is in the transcript index (SQLite cache)",
-	Long: `omnisess index --all bulk-walks every registered (non-stub) source's
-sessions and ensures each is present in the transcript SQLite cache. The
-default invocation captures metadata only; pass --full to also persist
-tool_use arguments and toolUseResult payloads (privacy-sensitive — see docs).
+	Long: `omnisess index --all bulk-walks every registered source's sessions
+(narrow with --tool) and ensures each is present in the transcript SQLite
+cache, including the full text of every message. Unchanged sessions are
+skipped without being re-parsed. Pass --full to also persist tool-call
+arguments and result payloads (privacy-sensitive — see docs).
+
+Query the result with 'omnisess sql'.
 `,
 	RunE: runIndex,
 }
@@ -53,14 +56,8 @@ func runIndexTo(w io.Writer) error {
 	}
 	defer idx.Close()
 
-	srcs := getSources()
 	indexedCount := 0
-	for _, s := range srcs {
-		// Only Claude is implemented in this PR. Skip others silently so
-		// future sources can be added without flag-list drift.
-		if s.Name() != model.ToolClaude {
-			continue
-		}
+	for _, s := range getSources() {
 		indexedCount += indexSourceTo(w, s, idx, flagIndexFull, flagIndexRebuild)
 	}
 	fmt.Fprintf(w, "Done. Indexed %d session(s).\n", indexedCount)
@@ -79,7 +76,7 @@ func indexSourceTo(w io.Writer, src source.Source, idx index.Index, full, rebuil
 	}
 	count := 0
 	for _, sess := range sessions {
-		ok := indexOneSession(w, src, idx, sess.ID, full, rebuild)
+		ok := indexOneSession(w, src, idx, sess, full, rebuild)
 		if ok {
 			count++
 			if count%50 == 0 {
@@ -90,22 +87,59 @@ func indexSourceTo(w io.Writer, src source.Source, idx index.Index, full, rebuil
 	return count
 }
 
-// indexOneSession runs the per-session pipeline: Get → resolve file path →
-// SessionFromModel → EnsureSession. Returns true if the row was written.
-func indexOneSession(w io.Writer, src source.Source, idx index.Index, id string, full, rebuild bool) bool {
-	sess, err := src.Get(id)
+// indexOneSession runs the per-session pipeline: cache key → freshness check
+// → Get → SessionFromModel → EnsureSessionKey. Returns true if the session is
+// in the index afterwards (already fresh or newly written).
+func indexOneSession(w io.Writer, src source.Source, idx index.Index, listed model.Session, full, rebuild bool) bool {
+	key, ok := cacheKeyFor(src.Name(), listed)
+	if !ok {
+		return false
+	}
+	if !rebuild {
+		if fresh, err := idx.IsFresh(listed.ID, key, full); err == nil && fresh {
+			return true
+		}
+	}
+	sess, err := src.Get(listed.ID)
 	if err != nil || sess == nil {
 		return false
 	}
-	cf, err := claude.SessionFilePath(id)
-	if err != nil || cf == "" {
-		return false
+	if sess.Tool == "" {
+		sess.Tool = src.Name()
 	}
-	if err := idx.EnsureSession(cf, id, full, rebuild, index.SessionFromModel(sess, "anthropic")); err != nil {
-		fmt.Fprintf(w, "warning: index %s: %v\n", id, err)
+	if err := idx.EnsureSessionKey(key, listed.ID, full, rebuild, index.SessionFromModel(sess, providerName(src.Name()))); err != nil {
+		fmt.Fprintf(w, "warning: index %s: %v\n", listed.QualifiedID(), err)
 		return false
 	}
 	return true
+}
+
+// cacheKeyFor returns the index cache key for a listed session. Claude
+// sessions are keyed on their transcript file, matching the lazy-populate
+// path in `stats`; other sources (some backed by a shared SQLite database)
+// are keyed on the UpdatedAt their List reports.
+func cacheKeyFor(tool model.Tool, listed model.Session) (index.CacheKey, bool) {
+	if tool != model.ToolClaude {
+		return index.CacheKey{Path: listed.QualifiedID(), Mtime: listed.UpdatedAt.Unix()}, true
+	}
+	cf, err := claude.SessionFilePath(listed.ID)
+	if err != nil || cf == "" {
+		return index.CacheKey{}, false
+	}
+	key, err := index.FileKey(cf)
+	return key, err == nil
+}
+
+// providerName maps a tool to the OTel gen_ai.provider.name stored in the
+// index. Multi-model tools fall back to the tool name.
+func providerName(tool model.Tool) string {
+	switch tool {
+	case model.ToolClaude:
+		return "anthropic"
+	case model.ToolCodex:
+		return "openai"
+	}
+	return string(tool)
 }
 
 // openDefaultIndex resolves the index path (env + default) and Opens.

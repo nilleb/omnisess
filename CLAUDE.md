@@ -44,7 +44,8 @@ docs/design-docs/           Design decisions
 1. Each source is a self-contained `Source` interface implementation in its own package
 2. Source packages NEVER import each other
 3. No CGO — pure Go only (`modernc.org/sqlite`, not `mattn/go-sqlite3`)
-4. Index is an opt-in derived cache for analytics (`omnisess stats`).
+4. Index is an opt-in derived cache for analytics and history queries
+   (`omnisess stats`, `omnisess sql`), populated by `omnisess index`.
    Core `list`/`active`/`digest`/`search` paths are JSONL-scan; the Claude
    source parallelizes per-session peek work for `List` and per-session
    parse-and-match work for `Search`, and `digest` parallelizes per-session

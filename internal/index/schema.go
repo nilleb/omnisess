@@ -63,13 +63,77 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_name ON tool_calls(tool_name);
 CREATE INDEX IF NOT EXISTS idx_tool_calls_file ON tool_calls(file_path) WHERE file_path IS NOT NULL;
 `
 
+// schemaV2SQL makes the index queryable as a session log: it adds the
+// tool/project/branch/title columns, a messages table with an FTS5 mirror
+// (kept in sync by triggers) and a human-friendly `sessions` view.
+//
+// The index is a derived cache, so v2 drops every v1 row: v1 rows carry no
+// messages and an unchanged cache key would otherwise skip them forever.
+// The script runs in its own transaction so a failure leaves v1 intact.
+const schemaV2SQL = `
+BEGIN;
+DELETE FROM tool_calls;
+DELETE FROM session_metadata;
+ALTER TABLE session_metadata ADD COLUMN tool TEXT;
+ALTER TABLE session_metadata ADD COLUMN project TEXT;
+ALTER TABLE session_metadata ADD COLUMN branch TEXT;
+ALTER TABLE session_metadata ADD COLUMN title TEXT;
+CREATE INDEX IF NOT EXISTS idx_session_tool ON session_metadata(tool);
+
+CREATE TABLE IF NOT EXISTS messages (
+    conversation_id TEXT NOT NULL,
+    seq             INTEGER NOT NULL,
+    role            TEXT NOT NULL,
+    ts              INTEGER,
+    content         TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, seq),
+    FOREIGN KEY (conversation_id) REFERENCES session_metadata(conversation_id) ON DELETE CASCADE
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    content, content='messages', tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+END;
+
+CREATE VIEW IF NOT EXISTS sessions AS
+SELECT conversation_id                    AS id,
+       tool,
+       project,
+       branch,
+       title,
+       request_model                      AS model,
+       datetime(started_at, 'unixepoch')  AS started_at,
+       datetime(updated_at, 'unixepoch')  AS updated_at,
+       tool_call_count,
+       error_count
+  FROM session_metadata;
+
+INSERT INTO schema_version (version) VALUES (2);
+COMMIT;
+`
+
 // migrate applies the schema. Safe to call multiple times — IF NOT EXISTS
-// guards every statement and INSERT OR IGNORE makes the version-row write
-// idempotent. schemaSQL is a single multi-statement script so this function
-// has a single error path.
+// guards every v1 statement and INSERT OR IGNORE makes the version-row write
+// idempotent; v2 runs only when schema_version says it has not run yet.
 func migrate(db *sql.DB) error {
 	if _, err := db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
+	}
+	var version int
+	err := db.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version)
+	if err == nil && version < 2 {
+		_, err = db.Exec(schemaV2SQL)
+	}
+	if err != nil {
+		_, _ = db.Exec(`ROLLBACK`)
+		return fmt.Errorf("apply schema v2: %w", err)
 	}
 	return nil
 }

@@ -64,7 +64,8 @@ Once installed, ten slash commands are available:
 | `/omnisess:recap` | Structured markdown briefing of sessions for a time window | `/omnisess:recap today` |
 | `/omnisess:digest` | Print a calendar day's sessions as Obsidian-compatible markdown with full Q&A | `/omnisess:digest --date 2026-05-09` |
 | `/omnisess:stats` | Tool-call counts and file-I/O activity from the transcript index | `/omnisess:stats --window 7d` |
-| `/omnisess:index` | Bulk-populate the transcript SQLite cache used by `stats` | `/omnisess:index --all` |
+| `/omnisess:index` | Bulk-populate the transcript SQLite cache used by `stats` and `sql` | `/omnisess:index --all` |
+| `/omnisess:sql` | Read-only SQL + full-text search over every indexed session | `/omnisess:sql --schema` |
 | `/omnisess:ps` | Live Claude + Codex process tree with ancestor lineage (macOS) | `/omnisess:ps` |
 | `/omnisess:skills-audit` | Classify Claude Code skills by usage (Keep / Borderline / Archive) | `/omnisess:skills-audit --window 90d` |
 
@@ -117,7 +118,8 @@ claude:5c3f2742  ~/prj/myapp  (process alive, modified 47s ago)
 | `omnisess active`             | Show sessions detected as currently running       |
 | `omnisess show <tool:id>`     | Show full detail for a single session             |
 | `omnisess digest`             | Print a calendar day's sessions as Obsidian-compatible markdown |
-| `omnisess index --all`        | Bulk-populate the transcript SQLite index (Claude only in v1) |
+| `omnisess index --all`        | Bulk-populate the transcript SQLite index (all sources, incremental) |
+| `omnisess sql "<query>"`      | Read-only SQL over the index (`--schema` for the DDL) |
 | `omnisess stats`              | Tool counts + file activity stats from the transcript index |
 | `omnisess ps`                 | Live Claude + Codex process tree with ancestor lineage (macOS) |
 | `omnisess tui`                | Interactive terminal UI for browsing sessions     |
@@ -177,9 +179,35 @@ file as user-private data.
 The index file lives at `os.UserCacheDir() + /omnisess/index.sqlite` by
 default; override via `OMNISESS_INDEX_PATH`.
 
-**Caveat for v0.7+:** the index is currently used only by `omnisess stats`.
-`list`/`active`/`digest`/`search` still re-parse JSONL on every invocation;
-PR2 will route them through the index (issue #54).
+**Caveat:** `list`/`active`/`digest`/`search` still re-parse source files on
+every invocation; only `stats` and `sql` read the index.
+
+## SQL over sessions
+
+The index also stores every message verbatim, mirrored into an FTS5
+full-text index, for every source. That turns your session history into a
+queryable log, so agents can look up how something was done before instead
+of relying on condensed memories.
+
+```bash
+omnisess index --all          # incremental; run it from cron or a hook
+omnisess sql --schema         # tables, the `sessions` view, FTS triggers
+
+omnisess sql "SELECT tool, count(*) FROM sessions GROUP BY tool"
+
+omnisess sql "SELECT s.tool, s.id, snippet(messages_fts, 0, '[', ']', '…', 12)
+                FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
+                JOIN sessions s ON s.id = m.conversation_id
+               WHERE messages_fts MATCH 'docker AND compose' ORDER BY rank LIMIT 20"
+
+echo "SELECT role, content FROM messages WHERE conversation_id = '<id>' ORDER BY seq" \
+  | omnisess sql --json
+```
+
+The database is opened read-only, so writes are rejected. Claude sessions are
+keyed on their transcript file's mtime and size; other sources on the
+session's last-update time. The file is plain SQLite, so `sqlite3` or DuckDB
+(`ATTACH '<path>' (TYPE sqlite)`) can read it too.
 
 ---
 

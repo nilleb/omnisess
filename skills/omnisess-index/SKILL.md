@@ -2,8 +2,9 @@
 name: index
 description: |
   Bulk-populate the omnisess transcript SQLite cache by walking every session
-  of every registered (non-stub) source. This is the index that `omnisess stats`
-  reads from. Without it, stats will still work but lazy-indexes on first
+  of every registered source (narrow with --tool), including the full text of
+  every message. This is the index that `omnisess stats` and `omnisess sql`
+  read from. Without it, stats will still work but lazy-indexes on first
   query, which is slow on a large corpus.
   Use this skill when asked to build/rebuild the transcript index, seed the
   cache, prepare for stats queries, or capture full tool arguments and result
@@ -20,7 +21,9 @@ metadata:
 
 # omnisess index
 
-Bulk-populate the transcript SQLite cache used by `omnisess stats`.
+Bulk-populate the transcript SQLite cache used by `omnisess stats` and
+`omnisess sql`. Runs are incremental: sessions whose source has not changed
+since the last run are skipped without being re-parsed.
 
 ## Usage
 
@@ -29,9 +32,11 @@ omnisess index --all [--full] [--rebuild]
 ```
 
 - `--all` is required (other modes are not yet implemented).
-- `--full` captures tool-use arguments and result payloads. This is
+- Message text is always stored verbatim (it is what `omnisess sql`
+  searches). Treat the cache file as user-private data.
+- `--full` also captures tool-use arguments and result payloads. This is
   privacy-sensitive: Bash command strings and Write/Edit file content may
-  contain secrets. Treat the cache file as user-private data.
+  contain secrets.
 - `--rebuild` drops existing rows for each session before re-indexing.
   Use this after a schema change or to recover from a corrupt cache.
 
