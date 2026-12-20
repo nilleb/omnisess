@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -33,11 +34,19 @@ type sessionMetaPayload struct {
 }
 
 // responseItemPayload holds the fields from a response_item line's payload.
-// Only lines with payload.type == "message" carry conversation content.
+// payload.type == "message" carries conversation content; the
+// function_call / custom_tool_call types and their *_output counterparts
+// (joined on call_id) carry tool calls.
 type responseItemPayload struct {
-	Type    string            `json:"type"` // "message", etc.
-	Role    string            `json:"role"` // "developer" → RoleUser, "assistant" → RoleAssistant
+	Type    string            `json:"type"` // "message", "function_call", "custom_tool_call", ...
+	Role    string            `json:"role"` // "user" → RoleUser, "developer" → RoleSystem, "assistant" → RoleAssistant
 	Content []responseContent `json:"content"`
+
+	CallID    string          `json:"call_id"`
+	Name      string          `json:"name"`
+	Arguments string          `json:"arguments"` // function_call: JSON-encoded arguments
+	Input     string          `json:"input"`     // custom_tool_call: free-form input
+	Output    json.RawMessage `json:"output"`    // *_output: string or structured content
 }
 
 // responseContent is a single element of a response_item payload's content array.
@@ -130,6 +139,7 @@ func parseSessionFile(path string) ([]model.Message, string, error) {
 
 	var messages []model.Message
 	var cwd string
+	calls := map[string][2]int{} // call_id → (message index, tool-call index)
 
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 10*1024*1024)
@@ -160,7 +170,25 @@ func parseSessionFile(path string) ([]model.Message, string, error) {
 			if err := json.Unmarshal(sl.Payload, &rip); err != nil {
 				continue
 			}
-			if rip.Type != "message" {
+			switch rip.Type {
+			case "function_call", "custom_tool_call":
+				input := rip.Arguments
+				if rip.Type == "custom_tool_call" {
+					input = rip.Input
+				}
+				messages = appendToolCall(messages, calls, rip.CallID, model.ToolCall{
+					ID: rip.CallID, Name: rip.Name, Input: input,
+				}, ts)
+				continue
+			case "function_call_output", "custom_tool_call_output":
+				if pos, ok := calls[rip.CallID]; ok {
+					tc := &messages[pos[0]].ToolCalls[pos[1]]
+					tc.Output = rawOutput(rip.Output)
+					tc.IsError = nonZeroExit(tc.Output)
+				}
+				continue
+			case "message":
+			default:
 				continue
 			}
 			role := mapResponseItemRole(rip.Role)
@@ -184,12 +212,51 @@ func parseSessionFile(path string) ([]model.Message, string, error) {
 	return messages, cwd, nil
 }
 
+// appendToolCall attaches tc to the trailing assistant message, starting an
+// empty one when the call is not preceded by assistant text, and records its
+// position under callID so the matching output can be joined later.
+func appendToolCall(messages []model.Message, calls map[string][2]int, callID string, tc model.ToolCall, ts time.Time) []model.Message {
+	if len(messages) == 0 || messages[len(messages)-1].Role != model.RoleAssistant {
+		messages = append(messages, model.Message{Role: model.RoleAssistant, Timestamp: ts})
+	}
+	last := &messages[len(messages)-1]
+	last.ToolCalls = append(last.ToolCalls, tc)
+	if callID != "" {
+		calls[callID] = [2]int{len(messages) - 1, len(last.ToolCalls) - 1}
+	}
+	return messages
+}
+
+// rawOutput returns a tool output as text: JSON strings are unquoted,
+// structured outputs are kept as raw JSON.
+func rawOutput(raw json.RawMessage) string {
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return string(raw)
+}
+
+// exitCodeRe matches the exit status exec-style tools report in their
+// output, whether the surrounding JSON is raw or escaped (`\"exit_code\":1`).
+var exitCodeRe = regexp.MustCompile(`exit_code\\*":\s*(-?\d+)`)
+
+// nonZeroExit reports whether a tool output records a non-zero exit code.
+// Outputs without one (most non-exec tools) are not errors.
+func nonZeroExit(output string) bool {
+	m := exitCodeRe.FindStringSubmatch(output)
+	return m != nil && m[1] != "0"
+}
+
 // mapResponseItemRole maps a response_item payload role to a model.Role.
-// "developer" → RoleUser, "assistant" → RoleAssistant, others → "".
+// "user" → RoleUser, "developer" (system/AGENTS instructions) → RoleSystem,
+// "assistant" → RoleAssistant, others → "".
 func mapResponseItemRole(role string) model.Role {
 	switch role {
-	case "developer":
+	case "user":
 		return model.RoleUser
+	case "developer":
+		return model.RoleSystem
 	case "assistant":
 		return model.RoleAssistant
 	default:

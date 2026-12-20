@@ -30,10 +30,23 @@ The filename encodes the same session id plus the start time in **local**
 clock time (`rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`); `payload.timestamp`
 is UTC.
 
-Subsequent lines are response items:
+Subsequent lines are response items. Messages carry a role: `user` (the
+prompt, plus injected AGENTS.md / environment context), `assistant`, and
+`developer` (system prompt, skills and permission notices — mapped to
+`system`):
 ```json
-{"timestamp":"2026-01-01T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"user prompt"}]}}
+{"timestamp":"2026-01-01T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"user prompt"}]}}
 ```
+
+Tool calls are `function_call` (`name`, JSON-string `arguments`) or
+`custom_tool_call` (`name`, free-form `input`, e.g. `exec`, `apply_patch`),
+each answered by a `function_call_output` / `custom_tool_call_output` with
+the same `call_id` and an `output` that is a string or structured content:
+```json
+{"type":"response_item","payload":{"type":"function_call","name":"wait","arguments":"{\"cell_id\":\"g4:53\"}","call_id":"call_1"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"done"}}
+```
+`reasoning` items (encrypted) and `event_msg` duplicates are skipped.
 
 ## CLI Support
 

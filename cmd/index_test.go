@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/psacc/omnisess/internal/index"
+	"github.com/psacc/omnisess/internal/model"
 )
 
 // withTempIndex points OMNISESS_INDEX_PATH at a fresh temp SQLite file for
@@ -41,6 +42,7 @@ func TestRunIndex_NoSessionsHappy(t *testing.T) {
 	resetFlags()
 	resetIndexFlags()
 	flagIndexAll = true
+	flagTool = "claude" // other registered sources are test mocks
 	// HOME is jailed to an empty tmp dir, so Claude returns no sessions.
 	var buf strings.Builder
 	if err := runIndexTo(&buf); err != nil {
@@ -167,6 +169,7 @@ func TestRunIndex_WithSessions(t *testing.T) {
 	resetFlags()
 	resetIndexFlags()
 	flagIndexAll = true
+	flagTool = "claude" // other registered sources are test mocks
 	var buf strings.Builder
 	if err := runIndexTo(&buf); err != nil {
 		t.Fatalf("runIndexTo: %v", err)
@@ -268,7 +271,7 @@ func TestIndexOneSession_GetErrorPath(t *testing.T) {
 	}
 	defer idx.Close()
 	var buf strings.Builder
-	if ok := indexOneSession(&buf, &getErrSource{}, idx, "anyid", false, false); ok {
+	if ok := indexOneSession(&buf, &getErrSource{}, idx, model.Session{ID: "anyid"}, false, false); ok {
 		t.Errorf("expected false from Get-error")
 	}
 }
@@ -283,7 +286,7 @@ func TestIndexOneSession_GetNilPath(t *testing.T) {
 	}
 	defer idx.Close()
 	var buf strings.Builder
-	if ok := indexOneSession(&buf, &digestGetNilSrc{}, idx, "anyid", false, false); ok {
+	if ok := indexOneSession(&buf, &digestGetNilSrc{}, idx, model.Session{ID: "anyid"}, false, false); ok {
 		t.Errorf("expected false from nil session")
 	}
 }
@@ -299,7 +302,7 @@ func TestIndexOneSession_NoFilePath(t *testing.T) {
 	}
 	defer idx.Close()
 	var buf strings.Builder
-	if ok := indexOneSession(&buf, &getSessionSource{}, idx, "no-such-id", false, false); ok {
+	if ok := indexOneSession(&buf, &fakeClaudeSrc{}, idx, model.Session{ID: "no-such-id"}, false, false); ok {
 		t.Errorf("expected false when SessionFilePath empty")
 	}
 }
@@ -317,7 +320,7 @@ func TestIndexOneSession_EnsureSessionError(t *testing.T) {
 	_ = idx.Close()
 	id := makeUUID(0)
 	var buf strings.Builder
-	if ok := indexOneSession(&buf, &fakeClaudeSrc{}, idx, id, false, false); ok {
+	if ok := indexOneSession(&buf, &fakeClaudeSrc{}, idx, model.Session{ID: id}, false, false); ok {
 		t.Errorf("expected false when EnsureSession errs")
 	}
 	if !strings.Contains(buf.String(), "warning: index") {

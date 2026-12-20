@@ -20,6 +20,15 @@ type Index interface {
 	// already-parsed Session — Index does not depend on any source package.
 	EnsureSession(claudeFilePath, conversationID string, includeFullPayloads, rebuild bool, sess *Session) error
 
+	// EnsureSessionKey is EnsureSession with a caller-supplied cache key,
+	// for sources that have no single transcript file to stat.
+	EnsureSessionKey(key CacheKey, conversationID string, includeFullPayloads, rebuild bool, sess *Session) error
+
+	// IsFresh reports whether the stored row for conversationID matches key
+	// (and carries full payloads when includeFullPayloads is set), letting
+	// callers skip the expensive source Get for unchanged sessions.
+	IsFresh(conversationID string, key CacheKey, includeFullPayloads bool) (bool, error)
+
 	// QuerySession returns aggregated statistics for one session, or nil
 	// (no error) if the conversation_id is not present in the index.
 	QuerySession(conversationID string) (*SessionStats, error)

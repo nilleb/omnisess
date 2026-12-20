@@ -149,7 +149,7 @@ func TestParseSessionFile(t *testing.T) {
 			t.Fatalf("expected 4 messages, got %d", len(msgs))
 		}
 
-		// developer → RoleUser
+		// user → RoleUser
 		if msgs[0].Role != model.RoleUser {
 			t.Errorf("msgs[0].Role = %q, want %q", msgs[0].Role, model.RoleUser)
 		}
@@ -485,5 +485,53 @@ func TestExtractSessionIDFromPath(t *testing.T) {
 				t.Errorf("extractSessionIDFromPath(%q) = %q, want %q", tt.path, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseSessionFile_ToolCalls(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tools.jsonl")
+	content := `{"timestamp":"2026-02-09T10:01:11.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"list files"}]}}` + "\n" +
+		`{"timestamp":"2026-02-09T10:01:12.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"ls","call_id":"c1"}}` + "\n" +
+		`{"timestamp":"2026-02-09T10:01:13.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"a.txt"}}` + "\n" +
+		`{"timestamp":"2026-02-09T10:01:14.000Z","type":"response_item","payload":{"type":"function_call","name":"wait","arguments":"{\"ms\":5}","call_id":"c2"}}` + "\n" +
+		`{"timestamp":"2026-02-09T10:01:15.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c2","output":[{"type":"input_text","text":"ok"}]}}` + "\n" +
+		`{"timestamp":"2026-02-09T10:01:16.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"orphan","output":"x"}}` + "\n" +
+		`{"timestamp":"2026-02-09T10:01:17.000Z","type":"response_item","payload":{"type":"function_call","name":"noid","arguments":"{}"}}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _, err := parseSessionFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 || msgs[1].Role != model.RoleAssistant || msgs[1].Content != "" {
+		t.Fatalf("msgs = %+v, want user + one assistant carrier", msgs)
+	}
+	calls := msgs[1].ToolCalls
+	if len(calls) != 3 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].ID != "c1" || calls[0].Name != "exec" || calls[0].Input != "ls" || calls[0].Output != "a.txt" {
+		t.Errorf("custom call = %+v", calls[0])
+	}
+	if calls[1].Name != "wait" || calls[1].Input != `{"ms":5}` || calls[1].Output != `[{"type":"input_text","text":"ok"}]` {
+		t.Errorf("function call = %+v", calls[1])
+	}
+	if calls[2].Name != "noid" || calls[2].Output != "" {
+		t.Errorf("id-less call = %+v", calls[2])
+	}
+}
+
+func TestNonZeroExit(t *testing.T) {
+	for out, want := range map[string]bool{
+		`{"exit_code":0}`:                    false,
+		`{"exit_code":1}`:                    true,
+		`[{"text":"{\\"exit_code\\":128}"}]`: true,
+		`{"exit_code": -1}`:                  true,
+		"no status":                          false,
+	} {
+		if got := nonZeroExit(out); got != want {
+			t.Errorf("nonZeroExit(%q) = %v, want %v", out, got, want)
+		}
 	}
 }

@@ -1,6 +1,8 @@
 package index
 
 import (
+	"fmt"
+
 	"github.com/psacc/omnisess/internal/model"
 )
 
@@ -17,21 +19,39 @@ func SessionFromModel(s *model.Session, providerName string) *Session {
 	out := &Session{
 		ConversationID: s.ID,
 		ProviderName:   providerName,
+		Tool:           string(s.Tool),
+		Project:        s.Project,
+		Branch:         s.Branch,
+		Title:          s.Title,
 		RequestModel:   s.Model,
 		ResponseModel:  s.Model,
 		StartedAt:      s.StartedAt,
 		UpdatedAt:      s.UpdatedAt,
 	}
-	for _, m := range s.Messages {
+	for i, m := range s.Messages {
+		if m.Content != "" {
+			out.Messages = append(out.Messages, MessageRow{
+				Seq:       i,
+				Role:      string(m.Role),
+				Timestamp: m.Timestamp,
+				Content:   m.Content,
+			})
+		}
 		if m.Role == model.RoleAssistant {
 			out.TotalInputTokens += m.UsageInputTokens
 			out.TotalOutputTokens += m.UsageOutputTokens
 			out.TotalCacheCreateTokens += m.UsageCacheCreationInputTokens
 			out.TotalCacheReadTokens += m.UsageCacheReadInputTokens
 		}
-		for _, tc := range m.ToolCalls {
+		for j, tc := range m.ToolCalls {
+			id := tc.ID
+			if id == "" {
+				// Sources without call IDs would otherwise collide on the
+				// (conversation_id, tool_call_id) primary key.
+				id = fmt.Sprintf("seq-%d-%d", i, j)
+			}
 			out.ToolCalls = append(out.ToolCalls, ToolCallRow{
-				ToolCallID:       tc.ID,
+				ToolCallID:       id,
 				ToolName:         tc.Name,
 				ToolType:         ToolType(tc.Name),
 				OperationName:    "execute_tool",

@@ -8,38 +8,68 @@ import (
 	"time"
 )
 
-// EnsureSession populates session_metadata + tool_calls rows for the given
-// session if the cache is stale or absent.
-//
-// Cache key: (source_file_mtime, source_file_size, has_full_payloads).
-// On a cache miss we rewrite atomically in a single transaction so the
-// index is never observed in a half-rewritten state. One transaction per
-// session — no global batching across sessions.
+// EnsureSession populates session_metadata, tool_calls and messages rows for
+// the given session if the cache is stale or absent, keyed on the source
+// file's (mtime, size).
 func (s *sqliteIndex) EnsureSession(claudeFilePath, conversationID string, includeFullPayloads, rebuild bool, sess *Session) error {
+	if err := validate(conversationID, sess); err != nil {
+		return err
+	}
+	key, err := FileKey(claudeFilePath)
+	if err != nil {
+		return err
+	}
+	return s.EnsureSessionKey(key, conversationID, includeFullPayloads, rebuild, sess)
+}
+
+// FileKey stats path and returns its cache key.
+func FileKey(path string) (CacheKey, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return CacheKey{}, fmt.Errorf("stat source file: %w", err)
+	}
+	return CacheKey{Path: path, Mtime: st.ModTime().Unix(), Size: st.Size()}, nil
+}
+
+func validate(conversationID string, sess *Session) error {
 	if sess == nil {
 		return errors.New("EnsureSession: nil session")
 	}
 	if conversationID == "" {
 		return errors.New("EnsureSession: empty conversationID")
 	}
-	st, err := os.Stat(claudeFilePath)
-	if err != nil {
-		return fmt.Errorf("stat source file: %w", err)
-	}
-	mtime := st.ModTime().Unix()
-	size := st.Size()
+	return nil
+}
 
-	existingMtime, existingSize, existingHasFull, existingPresent, err := s.readCacheKey(conversationID)
-	if err != nil {
+// EnsureSessionKey rewrites the session's rows unless the stored cache key
+// (source_file_path is informational; mtime + size + has_full_payloads are
+// compared) already matches. On a cache miss we rewrite atomically in a
+// single transaction so the index is never observed half-rewritten.
+func (s *sqliteIndex) EnsureSessionKey(key CacheKey, conversationID string, includeFullPayloads, rebuild bool, sess *Session) error {
+	if err := validate(conversationID, sess); err != nil {
 		return err
 	}
-	fileChanged := !existingPresent || existingMtime != mtime || existingSize != size
-	payloadDowngrade := includeFullPayloads && existingPresent && existingHasFull == 0
-	if !fileChanged && !payloadDowngrade && !rebuild {
-		// Cache hit, no work.
-		return nil
+	if !rebuild {
+		fresh, err := s.IsFresh(conversationID, key, includeFullPayloads)
+		if err != nil || fresh {
+			return err
+		}
 	}
-	return s.rewriteSession(claudeFilePath, conversationID, mtime, size, includeFullPayloads, sess)
+	return s.rewriteSession(key.Path, conversationID, key.Mtime, key.Size, includeFullPayloads, sess)
+}
+
+// IsFresh reports whether the stored row matches key. A row indexed without
+// full payloads is stale when includeFullPayloads is requested; a row with
+// full payloads satisfies a metadata-only request.
+func (s *sqliteIndex) IsFresh(conversationID string, key CacheKey, includeFullPayloads bool) (bool, error) {
+	mtime, size, hasFull, present, err := s.readCacheKey(conversationID)
+	if err != nil || !present {
+		return false, err
+	}
+	if mtime != key.Mtime || size != key.Size {
+		return false, nil
+	}
+	return !includeFullPayloads || hasFull == 1, nil
 }
 
 // readCacheKey reads the (mtime, size, has_full_payloads) cache key from
@@ -68,6 +98,9 @@ func (s *sqliteIndex) rewriteSession(claudeFilePath, conversationID string, mtim
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if _, err := tx.Exec(`DELETE FROM messages WHERE conversation_id = ?`, conversationID); err != nil {
+		return fmt.Errorf("delete messages: %w", err)
+	}
 	if _, err := tx.Exec(`DELETE FROM tool_calls WHERE conversation_id = ?`, conversationID); err != nil {
 		return fmt.Errorf("delete tool_calls: %w", err)
 	}
@@ -105,8 +138,9 @@ func (s *sqliteIndex) rewriteSession(claudeFilePath, conversationID string, mtim
 			total_cache_create_tokens, total_cache_read_tokens,
 			tool_call_count, error_count,
 			source_file_path, source_file_mtime, source_file_size,
-			has_full_payloads, indexed_at
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			has_full_payloads, indexed_at,
+			tool, project, branch, title
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		conversationID, sess.ProviderName, nullStr(sess.RequestModel), nullStr(sess.ResponseModel),
 		unixOrNil(sess.StartedAt), unixOrNil(sess.UpdatedAt),
 		sess.TotalInputTokens, sess.TotalOutputTokens,
@@ -114,6 +148,7 @@ func (s *sqliteIndex) rewriteSession(claudeFilePath, conversationID string, mtim
 		toolCallCount, errorCount,
 		claudeFilePath, mtime, size,
 		hasFull, time.Now().Unix(),
+		nullStr(sess.Tool), nullStr(sess.Project), nullStr(sess.Branch), nullStr(sess.Title),
 	); err != nil {
 		return fmt.Errorf("insert session_metadata: %w", err)
 	}
@@ -151,6 +186,15 @@ func (s *sqliteIndex) rewriteSession(claudeFilePath, conversationID string, mtim
 			args, result,
 		); err != nil {
 			return fmt.Errorf("insert tool_calls row %q: %w", t.ToolCallID, err)
+		}
+	}
+
+	for _, m := range sess.Messages {
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO messages (conversation_id, seq, role, ts, content) VALUES (?,?,?,?,?)`,
+			conversationID, m.Seq, m.Role, unixOrNil(m.Timestamp), m.Content,
+		); err != nil {
+			return fmt.Errorf("insert messages row %d: %w", m.Seq, err)
 		}
 	}
 

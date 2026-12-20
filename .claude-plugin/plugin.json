@@ -25,6 +25,7 @@
     { "name": "digest", "file": "commands/omnisess/digest.md" },
     { "name": "stats",  "file": "commands/omnisess/stats.md" },
     { "name": "index",  "file": "commands/omnisess/index.md" },
+    { "name": "sql",    "file": "commands/omnisess/sql.md" },
     { "name": "ps",          "file": "commands/omnisess/ps.md" },
     { "name": "skills-audit", "file": "commands/omnisess/skills-audit.md" }
   ],
@@ -60,6 +61,10 @@
     {
       "name": "index",
       "file": "skills/omnisess-index/SKILL.md"
+    },
+    {
+      "name": "sql",
+      "file": "skills/omnisess-sql/SKILL.md"
     },
     {
       "name": "ps",
