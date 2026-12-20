@@ -30,6 +30,7 @@ internal/source/codex/      Codex JSONL parser
 internal/source/copilot/    GitHub Copilot CLI parser (events.jsonl + VS Code workspaceStorage)
 internal/detect/            Process detection utilities
 internal/output/            Table and JSON formatters
+internal/importer/          Claude share-link fetch/parse + Claude Code session writer (used by `import`)
 internal/procsnap/          Live Claude/Codex process correlation (macOS only)
 internal/index/             SQLite transcript cache (OTel GenAI-aligned schema)
 docs/references/            File format specs for each tool's local data
@@ -53,7 +54,7 @@ docs/design-docs/           Design decisions
    insufficient.
 5. Session IDs are always displayed as `<tool>:<id>` (e.g., `claude:5c3f2742`)
 6. Home directory resolved at runtime via `os.UserHomeDir()`
-7. All local data is READ-ONLY — this tool never modifies source files
+7. All local data is READ-ONLY — this tool never modifies existing source files. The `import` command is the single intentional exception: it creates a new Claude Code session file under `~/.claude/projects/` (overwriting only when `--force` is passed).
 8. This repo is public: no private references in any committed content or
    commit message — no real local paths, emails, tracker IDs, or session IDs.
    Enforced by `make redaction-check` (part of `make check`) and the

@@ -53,7 +53,7 @@ In Claude Code, run:
 
 ### Usage
 
-Once installed, ten slash commands are available:
+Once installed, eleven slash commands are available:
 
 | Command | Description | Example |
 |---|---|---|
@@ -61,6 +61,7 @@ Once installed, ten slash commands are available:
 | `/omnisess:search` | Full-text search across sessions | `/omnisess:search "database migration"` |
 | `/omnisess:active` | Show currently running sessions | `/omnisess:active` |
 | `/omnisess:show` | Show full detail for a session | `/omnisess:show claude:5c3f2742` |
+| `/omnisess:import` | Import a claude.ai share link as a resumable Claude Code session | `/omnisess:import https://claude.ai/share/<uuid>` |
 | `/omnisess:recap` | Structured markdown briefing of sessions for a time window | `/omnisess:recap today` |
 | `/omnisess:digest` | Print a calendar day's sessions as Obsidian-compatible markdown with full Q&A | `/omnisess:digest --date 2026-05-09` |
 | `/omnisess:stats` | Tool-call counts and file-I/O activity from the transcript index | `/omnisess:stats --window 7d` |
@@ -114,6 +115,7 @@ claude:5c3f2742  ~/prj/myapp  (process alive, modified 47s ago)
 | `omnisess search <query>`     | Full-text search across sessions                  |
 | `omnisess active`             | Show sessions detected as currently running       |
 | `omnisess show <tool:id>`     | Show full detail for a single session             |
+| `omnisess import <share-url>` | Import a claude.ai share link as a resumable Claude Code session |
 | `omnisess digest`             | Print a calendar day's sessions as Obsidian-compatible markdown |
 | `omnisess index --all`        | Bulk-populate the transcript SQLite index (Claude only in v1) |
 | `omnisess stats`              | Tool counts + file activity stats from the transcript index |

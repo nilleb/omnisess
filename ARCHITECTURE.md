@@ -29,6 +29,7 @@ Local filesystem (~/.claude/, ~/.cursor/, ~/.codex/, ~/.copilot/
 - **cmd/search.go** — Calls `Source.Search()` in parallel via errgroup, merges results, renders with snippets.
 - **cmd/show.go** — Parses `tool:id` argument, calls `Source.Get()`, renders full conversation.
 - **cmd/active.go** — Calls `Source.List()` with `Active: true` filter.
+- **cmd/import.go** — `omnisess import <share-url|markdown-file>`: imports a published claude.ai share as a resumable Claude Code session under `~/.claude/projects/<project>/<uuid>.jsonl` (`--dir`, `--session-id`, `--force`, `--dry-run`).
 - **cmd/digest.go** — `omnisess digest`: prints sessions for a calendar day with full Q&A as Obsidian-compatible markdown. Rune-safe truncation, `$HOME` → `~` substitution. Per-session `Source.Get` full-parse fanned out under errgroup with `min(NumCPU, 16)` concurrency (#54).
 - **cmd/index.go** — `omnisess index --all`: bulk-walks Claude sessions and lazy-populates the transcript SQLite cache. Flags: `--full` (capture payloads), `--rebuild` (drop existing).
 - **cmd/stats.go** — `omnisess stats`: per-session detail (`--session <id>`) or window aggregate (`--window 7d`); JSON output via `--json`. Reads from the index, lazy-populates on cache miss.
@@ -44,7 +45,9 @@ Local filesystem (~/.claude/, ~/.cursor/, ~/.codex/, ~/.copilot/
 - **internal/source/cursor/** — Reads `ai-tracking.db` for metadata, `agent-transcripts/*.txt` for content.
 - **internal/source/codex/** — Parses `~/.codex/history.jsonl` + session JSONL files.
 - **internal/source/copilot/** — Parses `~/.copilot/session-state/<uuid>/{events.jsonl,vscode.metadata.json}` for GitHub Copilot CLI sessions.
+- **internal/source/gemini/** — Stub. Returns empty results.
 - **internal/index/** — SQLite transcript cache. `Index` interface (`EnsureSession`, `QuerySession`, `QueryWindow`), OTel GenAI-aligned schema, `(mtime, size, has_full_payloads)` invalidation key, one transaction per session. Source-agnostic — converts via `SessionFromModel(*model.Session, providerName)`.
+- **internal/importer/** — Share-link validation, reader-proxy fetch (`r.jina.ai`, override `OMNISESS_SHARE_READER`), share markdown parser, and Claude Code JSONL writer for `import`. The only package that writes to local Claude data.
 - **internal/detect/process.go** — `IsProcessRunning(name)` and `IsFileRecentlyModified(path, threshold)`. Since #74 this is the *fallback* activeness heuristic only (Cursor/Copilot, and Claude/Codex when `procsnap` is unavailable).
 - **internal/procsnap/** — Live-process correlation for Claude and Codex sessions (macOS only). `Enumerate()` scans `~/.claude/sessions/<PID>.json` for Claude (filters alive PIDs) and, for Codex, maps `codex` processes to the rollout JSONLs they hold open via one `lsof` call, parsing each rollout's `session_meta` first line. Walks ancestors via `ps`. Returns `ErrUnsupported` off darwin. `Cached()` memoizes one snapshot per CLI run — the single authority for "active" that the claude/codex sources, `active`, `list`, and `ps` all share (#74).
 - **internal/output/render.go** — `RenderSessions()` / `RenderSession()` / `RenderSearchResults()` dispatched by `Format` (`FormatTable`, `FormatJSON`, `FormatAxi`).
@@ -54,6 +57,8 @@ Local filesystem (~/.claude/, ~/.cursor/, ~/.codex/, ~/.copilot/
 ## Invariants
 
 - Source packages never import each other.
+- `cmd/` never accesses filesystem directly — always through source interface or a dedicated internal package.
+- Local data is read-only, except `omnisess import`, which creates a new Claude Code session file under `~/.claude/projects/`.
 - `cmd/` never accesses filesystem directly — always through source interface.
 - `internal/model/` has zero imports from other internal packages.
 - All timestamps are `time.Time` in UTC internally, formatted to local time only in output.

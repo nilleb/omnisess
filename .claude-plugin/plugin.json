@@ -26,7 +26,8 @@
     { "name": "stats",  "file": "commands/omnisess/stats.md" },
     { "name": "index",  "file": "commands/omnisess/index.md" },
     { "name": "ps",          "file": "commands/omnisess/ps.md" },
-    { "name": "skills-audit", "file": "commands/omnisess/skills-audit.md" }
+    { "name": "skills-audit", "file": "commands/omnisess/skills-audit.md" },
+    { "name": "import", "file": "commands/omnisess/import.md" }
   ],
   "skills": [
     {
@@ -68,6 +69,10 @@
     {
       "name": "skills-audit",
       "file": "skills/omnisess-skills-audit/SKILL.md"
+    },
+    {
+      "name": "import",
+      "file": "skills/omnisess-import/SKILL.md"
     }
   ]
 }
